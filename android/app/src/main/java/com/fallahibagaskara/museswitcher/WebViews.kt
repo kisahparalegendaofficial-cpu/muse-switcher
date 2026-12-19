@@ -447,11 +447,11 @@ class WebViewManager(
         if (appliedProxyAccountId == account.id) {
             appliedProxyKey = null
             scope.launch { prepareProxyFor(account) }
+        }
+    }
 
     fun onTimeZoneSaved(account: MuseAccount) {
         discard(account.id)
-    }
-        }
     }
 
     /** Desktop-parity "Test connection" for the entered settings. */
