@@ -238,7 +238,7 @@ class MainActivity : Activity() {
         }
 
         webLayer = FrameLayout(this)
-        uiLayer = FrameLayout(this)
+        uiLayer = FrameLayout(this).apply { setBackgroundColor(ui.bg) }
         popupLayer = FrameLayout(this).apply { visibility = View.GONE }
         val root = FrameLayout(this)
         rootView = root
@@ -580,12 +580,16 @@ class MainActivity : Activity() {
     }
 
     private fun syncWebLayer() {
-        // Group waves and hidden auto-approve watcher pages stay
-        // attached behind the UI; the account on screen owns its
-        // WebView in the UI layer instead.
+        // Keep all live cached account WebViews (matching active route),
+        // group waves, and auto-approve watcher pages attached behind
+        // the opaque UI layer so Chromium never suspends/freezes them
+        // when switching accounts. Switching back is instant.
         val onScreen = (screen as? Screen.Account)?.let { webViews.existing(it.id) }
         val watched = aaWatchedIds.mapNotNull { webViews.existing(it) }
-        val wanted = (engine.mountedWebViews + watched)
+        val liveAwake = webViews.liveIds().mapNotNull { id ->
+            if (webViews.proxyRouteReady(id)) webViews.existing(id) else null
+        }
+        val wanted = (engine.mountedWebViews + watched + liveAwake)
             .distinct().filter { it !== onScreen }
         val current = (0 until webLayer.childCount).map { webLayer.getChildAt(it) }
         for (child in current) if (wanted.none { it === child }) webLayer.removeView(child)
@@ -594,7 +598,9 @@ class MainActivity : Activity() {
                 (view.parent as? ViewGroup)?.removeView(view)
                 webLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
             }
+            view.clearFocus()
             view.visibility = View.VISIBLE
+            try { view.onResume() } catch (_: Exception) { }
         }
     }
 
