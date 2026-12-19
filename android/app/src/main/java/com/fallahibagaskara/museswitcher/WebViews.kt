@@ -276,7 +276,7 @@ class WebViewManager(
             return ext in IMAGE_EXTENSIONS || ext in VIDEO_EXTENSIONS
         }
         /** Live manual-switch WebViews kept at most; group waves are protected. */
-        const val MAX_CACHED = 4
+        const val MAX_CACHED = 10
         /**
          * URLs queried for cookie export. getCookieInfo answers per URL, so
          * this is every muse.ai host/path the Mac/iOS code knows: home,
@@ -447,6 +447,10 @@ class WebViewManager(
         if (appliedProxyAccountId == account.id) {
             appliedProxyKey = null
             scope.launch { prepareProxyFor(account) }
+
+    fun onTimeZoneSaved(account: MuseAccount) {
+        discard(account.id)
+    }
         }
     }
 
@@ -717,6 +721,14 @@ class WebViewManager(
             WebViewCompat.addDocumentStartJavaScript(
                 view, BLOB_CAPTURE_SCRIPT, setOf("*")
             )
+            // Per-account timezone override BEFORE any page script runs
+            // (applied to both main account view and login popups).
+            val accountTz = aaAccount?.timeZone?.trim()?.takeIf { it.isNotEmpty() }
+            if (accountTz != null) {
+                WebViewCompat.addDocumentStartJavaScript(
+                    view, TimeZoneLogic.buildOverrideScript(accountTz), setOf("*")
+                )
+            }
         }
         view.webViewClient = Client(accountId)
         view.webChromeClient = Chrome(accountId)
@@ -1700,6 +1712,9 @@ class WebViewManager(
                 // the wrapper is in place by then in the normal flow.
                 // Idempotent, so repeat page starts are harmless.
                 view.evaluateJavascript(BLOB_CAPTURE_SCRIPT, null)
+                store.account(accountId)?.timeZone?.trim()?.takeIf { it.isNotEmpty() }?.let { tz ->
+                    view.evaluateJavascript(TimeZoneLogic.buildOverrideScript(tz), null)
+                }
             }
         }
 

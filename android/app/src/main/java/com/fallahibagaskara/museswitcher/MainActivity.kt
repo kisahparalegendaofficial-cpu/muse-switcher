@@ -232,7 +232,8 @@ class MainActivity : Activity() {
                 val route = acc?.proxy?.takeIf { it.isActive }?.let {
                     " \u00b7 proxy ${it.type.label} ${it.host}:${it.port}"
                 } ?: " \u00b7 direct"
-                accountHostLabel?.text = L10n.tr((host ?: "") + route)
+                val tzText = acc?.timeZone?.takeIf { it.isNotBlank() }?.let { " \u00b7 TZ $it" } ?: ""
+                accountHostLabel?.text = L10n.tr((host ?: "") + route) + tzText
             }
         }
 
@@ -705,6 +706,11 @@ class MainActivity : Activity() {
         }
         if (acc.proxy?.isActive == true) {
             row.addView(ui.accountBadge("◎ PROXY", ui.indigo, onDark),
+                ui.lp(ui.wrap, start = if (first) 0 else 6))
+            first = false
+        }
+        if (acc.timeZoneEnabled) {
+            row.addView(ui.accountBadge("🕒 ${acc.timeZoneBadgeText}", ui.green, onDark),
                 ui.lp(ui.wrap, start = if (first) 0 else 6))
         }
         return row
@@ -1669,7 +1675,7 @@ class MainActivity : Activity() {
                     translate = false), ui.lp(ui.wrap, start = 4))
             }
             cellInner.addView(headRow)
-            if (acc.autoApprove || acc.proxy?.isActive == true) {
+            if (acc.autoApprove || acc.proxy?.isActive == true || acc.timeZoneEnabled) {
                 cellInner.addView(ui.spacer(10))
                 cellInner.addView(accountBadges(acc))
             }
@@ -1795,7 +1801,7 @@ class MainActivity : Activity() {
                     15f, ui.muted, true, translate = false),
                     ui.lp(ui.wrap, start = 8))
                 inner.addView(row)
-                if (acc.autoApprove || acc.proxy?.isActive == true) {
+                if (acc.autoApprove || acc.proxy?.isActive == true || acc.timeZoneEnabled) {
                     inner.addView(ui.spacer(12))
                     inner.addView(accountBadges(acc))
                 }
@@ -1904,7 +1910,7 @@ class MainActivity : Activity() {
             ui.lp(ui.match, top = 2))
         r.addView(names, ui.lp(0, weight = 1f, start = 14))
         detailHead.addView(r)
-        if (acc.autoApprove || acc.proxy?.isActive == true) {
+        if (acc.autoApprove || acc.proxy?.isActive == true || acc.timeZoneEnabled) {
             detailHead.addView(ui.spacer(12))
             detailHead.addView(accountBadges(acc))
         }
@@ -1930,6 +1936,11 @@ class MainActivity : Activity() {
             proxyReturn = Screen.AccountDetail(acc.id)
             show(Screen.Proxy(acc.id))
         }, ui.lp(ui.match))
+        col.addView(ui.spacer(10))
+        col.addView(ui.button(
+            if (acc.timeZoneEnabled) "Time zone: ${acc.timeZone} (ON)"
+            else "Time zone: System default (OFF)"
+        ) { showTimeZoneDialog(acc, Screen.AccountDetail(acc.id)) }, ui.lp(ui.match))
         col.addView(ui.spacer(10))
         col.addView(ui.button("Manage accounts") {
             manageReturn = Screen.AccountDetail(acc.id)
@@ -2796,8 +2807,9 @@ class MainActivity : Activity() {
         val routeText = acc.proxy?.takeIf { it.isActive }?.let {
             " \u00b7 proxy ${it.type.label} ${it.host}:${it.port}"
         } ?: " \u00b7 direct"
+        val tzText = acc.timeZone?.takeIf { it.isNotBlank() }?.let { " \u00b7 TZ $it" } ?: ""
         val hostLabel = ui.mutedLabel(
-            (view.url?.let { Uri.parse(it).host } ?: "muse.ai") + routeText, 11f)
+            (view.url?.let { Uri.parse(it).host } ?: "muse.ai") + routeText + tzText, 11f, translate = false)
         hostLabel.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(4))
         hostLabel.setBackgroundColor(ui.card)
         accountHostLabel = hostLabel
@@ -2829,7 +2841,20 @@ class MainActivity : Activity() {
         val nameInput = ui.input("Account name (e.g. Main, Work 2)")
         val emailInput = ui.input("Email (optional, only a label)")
         val proxyInput = ui.input("Proxy (optional) protocol://user:pass@host:port")
+        val tzCheck = ui.check("Override time zone (ON/OFF)", false)
+        val tzInput = ui.input("Time zone (e.g. Asia/Tokyo)", "Asia/Tokyo")
         val cookieInput = ui.input("Paste cookies…", multiline = true, minLines = 5)
+
+        fun parsedTimeZone(): Pair<Boolean, String?> {
+            if (!tzCheck.isChecked) return true to null
+            val tz = tzInput.text.toString().trim()
+            if (!TimeZoneLogic.isValid(tz)) {
+                alert("Time zone not recognised",
+                    "Use a valid IANA time zone like Asia/Tokyo, Asia/Singapore, America/New_York, or turn off the toggle.")
+                return false to null
+            }
+            return true to tz
+        }
 
         // Optional dedicated proxy, desktop create-account parity:
         // set it here and even the first sign-in uses it. Returns
@@ -2880,6 +2905,28 @@ class MainActivity : Activity() {
             proxyTutorialReturn = Screen.AddAccount
             show(Screen.ProxyTutorial)
         }, ui.lp(ui.match))
+        col.addView(ui.spacer(14))
+        col.addView(tzCheck)
+        col.addView(ui.spacer(6))
+        col.addView(tzInput)
+        col.addView(ui.spacer(6))
+        val tzRow1 = ui.row()
+        val tzRow2 = ui.row()
+        TimeZoneLogic.presets.forEachIndexed { idx, (iana, label) ->
+            val chip = ui.chip(label, false) {
+                tzCheck.isChecked = true
+                tzInput.setText(iana)
+            }
+            val targetRow = if (idx < 3) tzRow1 else tzRow2
+            val endMargin = if (idx % 3 < 2) 6 else 0
+            targetRow.addView(chip, ui.lp(0, weight = 1f, end = endMargin))
+        }
+        col.addView(tzRow1)
+        col.addView(ui.spacer(6))
+        col.addView(tzRow2)
+        col.addView(ui.spacer(6))
+        col.addView(ui.mutedLabel(
+            "When ON, this account's WebView reports the chosen time zone before muse.ai loads (useful to match your VPN/VPS region).", 12f))
         col.addView(ui.spacer(20))
         col.addView(ui.label("Sign in here", 16f, ui.text, true))
         col.addView(ui.spacer(6))
@@ -2888,9 +2935,12 @@ class MainActivity : Activity() {
         col.addView(ui.button("Create and sign in", primary = true) {
             val n = named() ?: return@button
             val parsed = parsedProxy() ?: return@button
+            val (tzOk, tzVal) = parsedTimeZone()
+            if (!tzOk) return@button
             val acc = MuseAccount(
                 name = n, email = emailInput.text.toString().trim().ifEmpty { null },
-                colorHex = accountPalette[store.accounts.size % accountPalette.size]
+                colorHex = accountPalette[store.accounts.size % accountPalette.size],
+                timeZone = tzVal
             )
             withProxy(acc, parsed)
             store.accounts.add(acc); store.saveAccounts()
@@ -2916,8 +2966,10 @@ class MainActivity : Activity() {
                 return@button
             }
             val parsed = parsedProxy() ?: return@button
+            val (tzOk, tzVal) = parsedTimeZone()
+            if (!tzOk) return@button
             createImportedAccount(
-                n, emailInput.text.toString().trim().ifEmpty { null }, cookies, parsed)
+                n, emailInput.text.toString().trim().ifEmpty { null }, cookies, parsed, tzVal)
         })
         col.addView(ui.spacer(10))
         val r = ui.row()
@@ -2935,12 +2987,14 @@ class MainActivity : Activity() {
 
     private fun createImportedAccount(
         name: String, email: String?, cookies: List<StoredCookie>,
-        proxy: Pair<AccountProxySettings?, String?> = null to null
+        proxy: Pair<AccountProxySettings?, String?> = null to null,
+        timeZone: String? = null
     ) {
         val acc = MuseAccount(
             name = name, email = email,
             colorHex = accountPalette[store.accounts.size % accountPalette.size],
-            cookies = cookies.toMutableList()
+            cookies = cookies.toMutableList(),
+            timeZone = timeZone
         )
         proxy.first?.let { settings ->
             if (!proxy.second.isNullOrEmpty()) {
@@ -3012,6 +3066,11 @@ class MainActivity : Activity() {
                 else "Turn on auto-approve…"
             ) { toggleAutoApprove(acc) }, ui.lp(ui.match))
             inner.addView(ui.spacer(8))
+            inner.addView(ui.button(
+                if (acc.timeZoneEnabled) "🕒 Time zone: ${acc.timeZone} (ON)"
+                else "🕒 Time zone: System default (OFF)"
+            ) { showTimeZoneDialog(acc, Screen.Manage) }, ui.lp(ui.match))
+            inner.addView(ui.spacer(8))
             val r2 = ui.row()
             r2.addView(ui.button("Rename") { renameAccount(acc) }, ui.lp(0, weight = 1f, end = 8))
             r2.addView(ui.button("Proxy") {
@@ -3073,6 +3132,65 @@ class MainActivity : Activity() {
                 }
                 refreshAutoApproveWatch()
                 show(returnTo)
+            }
+            .setNegativeButton(L10n.tr("Cancel"), null)
+            .show()
+    }
+
+
+    private fun showTimeZoneDialog(acc: MuseAccount, returnTo: Screen = Screen.Manage) {
+        val col = ui.column()
+        col.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(8))
+        val enabledCheck = ui.check(
+            "Override time zone for this account", acc.timeZoneEnabled)
+        val tzInput = ui.input(
+            "IANA time zone (e.g. Asia/Tokyo)",
+            acc.timeZone ?: "Asia/Tokyo")
+        col.addView(enabledCheck)
+        col.addView(ui.spacer(10))
+        col.addView(tzInput)
+        col.addView(ui.spacer(10))
+        val row1 = ui.row()
+        val row2 = ui.row()
+        TimeZoneLogic.presets.forEachIndexed { idx, (iana, label) ->
+            val chip = ui.chip(label, acc.timeZone == iana) {
+                enabledCheck.isChecked = true
+                tzInput.setText(iana)
+            }
+            val targetRow = if (idx < 3) row1 else row2
+            val endMargin = if (idx % 3 < 2) 6 else 0
+            targetRow.addView(chip, ui.lp(0, weight = 1f, end = endMargin))
+        }
+        col.addView(row1)
+        col.addView(ui.spacer(6))
+        col.addView(row2)
+        col.addView(ui.spacer(10))
+        col.addView(ui.mutedLabel(
+            "ON: WebView injects this time zone before muse.ai loads (reloads this account cleanly). OFF: uses your phone's system time zone.", 12f))
+
+        AlertDialog.Builder(this)
+            .setTitle("Time zone — ${acc.name}")
+            .setView(ui.scroll(col))
+            .setPositiveButton(L10n.tr("Save")) { _, _ ->
+                if (!enabledCheck.isChecked) {
+                    acc.timeZone = null
+                    store.saveAccounts()
+                    webViews.onTimeZoneSaved(acc)
+                    toast("Time zone override OFF for ${acc.name} (using system time zone).")
+                    show(returnTo)
+                } else {
+                    val tz = tzInput.text.toString().trim()
+                    if (!TimeZoneLogic.isValid(tz)) {
+                        alert("Time zone not recognised",
+                            "Use a valid IANA time zone like Asia/Tokyo, Asia/Singapore, America/New_York, or turn OFF the switch.")
+                    } else {
+                        acc.timeZone = tz
+                        store.saveAccounts()
+                        webViews.onTimeZoneSaved(acc)
+                        toast("Time zone set to $tz for ${acc.name}.")
+                        show(returnTo)
+                    }
+                }
             }
             .setNegativeButton(L10n.tr("Cancel"), null)
             .show()

@@ -112,11 +112,23 @@ data class MuseAccount(
      * with an export/import.
      */
     var autoApprove: Boolean = false,
-    var autoApproveFull: Boolean = false
+    var autoApproveFull: Boolean = false,
+    /**
+     * Per-account WebView timezone override (IANA ID, e.g. "Asia/Tokyo").
+     * Null or blank means OFF (follow device system timezone).
+     */
+    var timeZone: String? = null
 ) {
     /** Badge wording for the account card. */
     val autoApproveModeLabel: String
         get() = if (!autoApprove) "OFF" else if (autoApproveFull) "Full" else "Filtered"
+
+    val timeZoneEnabled: Boolean
+        get() = !timeZone.isNullOrBlank()
+
+    val timeZoneBadgeText: String
+        get() = timeZone?.trim()?.takeIf { it.isNotEmpty() }
+            ?.substringAfter('/')?.replace('_', ' ') ?: "System"
 
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -129,6 +141,7 @@ data class MuseAccount(
         proxy?.let { o.put("proxy", it.toJson()) }
         o.put("autoApprove", autoApprove)
         o.put("autoApproveFull", autoApproveFull)
+        timeZone?.trim()?.takeIf { it.isNotEmpty() }?.let { o.put("timeZone", it) }
         return o
     }
 
@@ -152,7 +165,8 @@ data class MuseAccount(
                 proxy = o.optJSONObject("proxy")?.let { AccountProxySettings.fromJson(it) },
                 autoApprove = o.optBoolean("autoApprove", false),
                 // Absent in older accounts.json: ON meant Filtered.
-                autoApproveFull = o.optBoolean("autoApproveFull", false)
+                autoApproveFull = o.optBoolean("autoApproveFull", false),
+                timeZone = o.optString("timeZone").trim().ifEmpty { null }
             )
         }
     }
@@ -771,5 +785,204 @@ class AppStore(context: Context) {
         } catch (e: Exception) {
             // A failed save must never crash the UI; the next mutation retries.
         }
+    }
+}
+
+
+// ---- Per-account timezone override ----
+
+object TimeZoneLogic {
+    val presets: List<Pair<String, String>> = listOf(
+        "Asia/Tokyo" to "Tokyo",
+        "Asia/Singapore" to "Singapore",
+        "America/New_York" to "New York",
+        "America/Los_Angeles" to "Los Angeles",
+        "Europe/London" to "London",
+        "UTC" to "UTC"
+    )
+
+    private val availableIds: Set<String> by lazy {
+        java.util.TimeZone.getAvailableIDs().toSet()
+    }
+
+    fun isValid(tz: String): Boolean {
+        val trimmed = tz.trim()
+        return trimmed.isNotEmpty() && trimmed in availableIds
+    }
+
+    fun buildOverrideScript(targetTz: String): String {
+        val escaped = org.json.JSONObject.quote(targetTz.trim())
+        return """
+(() => {
+  try {
+    const TARGET_TZ = $escaped;
+    if (window.__museTzOverride === TARGET_TZ) return;
+    window.__museTzOverride = TARGET_TZ;
+
+    const OrigDTF = (typeof Intl !== "undefined" && typeof Intl.DateTimeFormat === "function")
+      ? Intl.DateTimeFormat : null;
+    if (!OrigDTF) return;
+
+    const origResolvedOptions = OrigDTF.prototype.resolvedOptions;
+    const origGetTime = Date.prototype.getTime;
+    const origToLocaleString = Date.prototype.toLocaleString;
+    const origToLocaleDateString = Date.prototype.toLocaleDateString;
+    const origToLocaleTimeString = Date.prototype.toLocaleTimeString;
+    const explicitTzInstances = (typeof WeakMap === "function") ? new WeakMap() : null;
+
+    const partsFmt = new OrigDTF("en-US", {
+      timeZone: TARGET_TZ,
+      weekday: "short",
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23"
+    });
+    const numPartsFmt = new OrigDTF("en-US", {
+      timeZone: TARGET_TZ,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23"
+    });
+    let longNameFmt = null;
+    try {
+      longNameFmt = new OrigDTF("en-US", { timeZone: TARGET_TZ, timeZoneName: "long" });
+    } catch (_) {}
+
+    const computeOffsetMinutes = (d) => {
+      const t = origGetTime.call(d);
+      if (Number.isNaN(t)) return NaN;
+      const parts = numPartsFmt.formatToParts(d);
+      let y = 0, mo = 1, da = 1, h = 0, mi = 0, s = 0;
+      for (let i = 0; i < parts.length; i++) {
+        const p = parts[i];
+        if (p.type === "year") y = parseInt(p.value, 10);
+        else if (p.type === "month") mo = parseInt(p.value, 10);
+        else if (p.type === "day") da = parseInt(p.value, 10);
+        else if (p.type === "hour") h = parseInt(p.value, 10) % 24;
+        else if (p.type === "minute") mi = parseInt(p.value, 10);
+        else if (p.type === "second") s = parseInt(p.value, 10);
+      }
+      const wallUtc = Date.UTC(y, mo - 1, da, h, mi, s);
+      const secTs = Math.floor(t / 1000) * 1000;
+      return Math.round((secTs - wallUtc) / 60000);
+    };
+
+    const pad2 = (n) => (n < 10 ? "0" + n : "" + n);
+    const formatGmtOffset = (offsetMin) => {
+      const sign = offsetMin <= 0 ? "+" : "-";
+      const abs = Math.abs(offsetMin);
+      return "GMT" + sign + pad2(Math.floor(abs / 60)) + pad2(abs % 60);
+    };
+
+    const getLongTzName = (d) => {
+      if (!longNameFmt) return TARGET_TZ;
+      try {
+        const parts = longNameFmt.formatToParts(d);
+        for (let i = 0; i < parts.length; i++) {
+          if (parts[i].type === "timeZoneName") return parts[i].value;
+        }
+      } catch (_) {}
+      return TARGET_TZ;
+    };
+
+    const formatParts = (d) => {
+      const t = origGetTime.call(d);
+      if (Number.isNaN(t)) return null;
+      const offsetMin = computeOffsetMinutes(d);
+      const parts = partsFmt.formatToParts(d);
+      let wd = "Thu", mo = "Jan", da = "01", y = "1970", h = "00", mi = "00", s = "00";
+      for (let i = 0; i < parts.length; i++) {
+        const p = parts[i];
+        if (p.type === "weekday") wd = p.value;
+        else if (p.type === "month") mo = p.value;
+        else if (p.type === "day") da = p.value;
+        else if (p.type === "year") y = p.value;
+        else if (p.type === "hour") h = p.value === "24" ? "00" : p.value;
+        else if (p.type === "minute") mi = p.value;
+        else if (p.type === "second") s = p.value;
+      }
+      return {
+        dateStr: wd + " " + mo + " " + da + " " + y,
+        timeStr: h + ":" + mi + ":" + s + " " + formatGmtOffset(offsetMin) + " (" + getLongTzName(d) + ")"
+      };
+    };
+
+    // 1. Date.prototype.getTimezoneOffset
+    Date.prototype.getTimezoneOffset = function () {
+      return computeOffsetMinutes(this);
+    };
+
+    // 2. Intl.DateTimeFormat & resolvedOptions
+    OrigDTF.prototype.resolvedOptions = function () {
+      const res = origResolvedOptions.call(this);
+      try {
+        const hasExplicit = explicitTzInstances && explicitTzInstances.has(this);
+        if (!hasExplicit) {
+          res.timeZone = TARGET_TZ;
+        }
+      } catch (_) {}
+      return res;
+    };
+
+    const PatchedDTF = function DateTimeFormat(locales, options) {
+      const hasExplicit = !!(options && options.timeZone);
+      const opts = options ? Object.assign({}, options) : {};
+      if (!opts.timeZone) {
+        opts.timeZone = TARGET_TZ;
+      }
+      const inst = new OrigDTF(locales, opts);
+      if (hasExplicit && explicitTzInstances) {
+        try { explicitTzInstances.set(inst, true); } catch (_) {}
+      }
+      return inst;
+    };
+    PatchedDTF.prototype = OrigDTF.prototype;
+    PatchedDTF.supportedLocalesOf = OrigDTF.supportedLocalesOf.bind(OrigDTF);
+    try {
+      Object.defineProperty(Intl, "DateTimeFormat", {
+        value: PatchedDTF,
+        writable: true,
+        configurable: true
+      });
+    } catch (_) {
+      Intl.DateTimeFormat = PatchedDTF;
+    }
+
+    // 3. Date.prototype.toLocale*
+    const patchLocaleFn = (orig) => function (locales, options) {
+      const opts = options ? Object.assign({}, options) : {};
+      if (!opts.timeZone) {
+        opts.timeZone = TARGET_TZ;
+      }
+      return orig.call(this, locales, opts);
+    };
+    Date.prototype.toLocaleString = patchLocaleFn(origToLocaleString);
+    Date.prototype.toLocaleDateString = patchLocaleFn(origToLocaleDateString);
+    Date.prototype.toLocaleTimeString = patchLocaleFn(origToLocaleTimeString);
+
+    // 4. Date.prototype.toString / toDateString / toTimeString
+    Date.prototype.toDateString = function () {
+      const p = formatParts(this);
+      return p ? p.dateStr : "Invalid Date";
+    };
+    Date.prototype.toTimeString = function () {
+      const p = formatParts(this);
+      return p ? p.timeStr : "Invalid Date";
+    };
+    Date.prototype.toString = function () {
+      const p = formatParts(this);
+      return p ? p.dateStr + " " + p.timeStr : "Invalid Date";
+    };
+  } catch (_) {}
+})();
+""".trimIndent()
     }
 }
