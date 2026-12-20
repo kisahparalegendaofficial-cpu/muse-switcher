@@ -1850,6 +1850,15 @@ class QuotaService(
         }
         val result = webView.evalJson(READ_DETAIL_JS) ?: return
         if (accountId in forgotten) return
+        val capturedInvite = result.optString("inviteCode").trim().ifEmpty { null }
+        if (capturedInvite != null) {
+            store.account(accountId)?.let { acc ->
+                if (acc.inviteCode != capturedInvite) {
+                    acc.inviteCode = capturedInvite
+                    store.saveAccounts()
+                }
+            }
+        }
         val detail = result.optJSONObject("detail") ?: return
         val snapshot = snapshotFrom(detail, result.optDouble("at", 0.0)) ?: return
         lastSuccessfulReadAt[accountId] = System.currentTimeMillis()
@@ -1902,8 +1911,12 @@ class QuotaService(
                   const ca = Number(localStorage.getItem('__muse_cached_quota_detail_v2_at__'));
                   if (c && ca > 0) { detail = JSON.parse(c); at = ca; }
                 }
-                if (!detail) return null;
-                return JSON.stringify({ detail: detail, at: at || Date.now() });
+                let inviteCode = window.__museInviteCode || null;
+                if (!inviteCode) {
+                  try { inviteCode = localStorage.getItem('__muse_cached_invite_code__') || null; } catch (_) {}
+                }
+                if (!detail && !inviteCode) return null;
+                return JSON.stringify({ detail: detail, at: at || Date.now(), inviteCode: inviteCode });
               } catch (_) { return null; }
             })();
         """.trimIndent()

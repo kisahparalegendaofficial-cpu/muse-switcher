@@ -34,6 +34,14 @@
     };
     window.__museSaveDetail = saveDetail;
 
+    const saveInviteCode = (raw) => {
+      if (typeof raw !== 'string') return;
+      const val = raw.trim();
+      if (val.length < 4 || val.length > 180) return;
+      window.__museInviteCode = val;
+      try { localStorage.setItem('__muse_cached_invite_code__', val); } catch (_) {}
+    };
+
     const mapMuseSub = (node) => {
       if (!node || typeof node !== 'object') return null;
       const s = (node.subscription && typeof node.subscription === 'object' && node.subscription.usage) ? node.subscription : node;
@@ -99,13 +107,16 @@
         const k = keys[i];
         if (SKIP_INSPECT_KEYS.has(k)) continue;
         const v = node[k];
+        if (typeof v === 'string' && /^(?:invite_?code|referral_?code|invite_?link|referral_?link|share_?code)$/i.test(k)) {
+          saveInviteCode(v);
+        }
         if (v && typeof v === 'object') inspectNode(v, depth + 1, nextSkip);
       }
     };
 
     const inspectText = (txt) => {
       if (typeof txt !== 'string' || txt.length < 2 || txt.length > 600000) return;
-      if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|displayName|display_name/i.test(txt)) return;
+      if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|displayName|display_name|invite_?code|referral_?code|invite_?link|referral_?link/i.test(txt)) return;
       try { inspectNode(JSON.parse(txt), 0, false); return; } catch (_) {}
       const lines = txt.split('\n');
       for (let i = 0; i < lines.length && i < 400; i++) {
@@ -258,6 +269,25 @@
           window.__museQuotaInflight = false;
         }
       };
+
+
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          const origWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+          navigator.clipboard.writeText = function(text) {
+            try {
+              if (typeof text === 'string') {
+                const t = text.trim();
+                if (/muse\.ai\/(?:invite|r|ref|referral)\//i.test(t) ||
+                    (/^[A-Z0-9_-]{5,24}$/i.test(t) && /invite|referral|gift|teman|undang/i.test(document.body && document.body.innerText || ''))) {
+                  saveInviteCode(t);
+                }
+              }
+            } catch (_) {}
+            return origWriteText(text);
+          };
+        }
+      } catch (_) {}
 
       if (typeof origFetch === 'function') {
         const prevFetch = window.fetch;

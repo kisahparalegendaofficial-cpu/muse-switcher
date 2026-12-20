@@ -117,7 +117,9 @@ data class MuseAccount(
      * Per-account WebView timezone override (IANA ID, e.g. "Asia/Tokyo").
      * Null or blank means OFF (follow device system timezone).
      */
-    var timeZone: String? = null
+    var timeZone: String? = null,
+    /** Per-account Muse Invite Friends / referral code (auto-captured or manually saved). */
+    var inviteCode: String? = null
 ) {
     /** Badge wording for the account card. */
     val autoApproveModeLabel: String
@@ -142,6 +144,7 @@ data class MuseAccount(
         o.put("autoApprove", autoApprove)
         o.put("autoApproveFull", autoApproveFull)
         timeZone?.trim()?.takeIf { it.isNotEmpty() }?.let { o.put("timeZone", it) }
+        inviteCode?.trim()?.takeIf { it.isNotEmpty() }?.let { o.put("inviteCode", it) }
         return o
     }
 
@@ -166,7 +169,8 @@ data class MuseAccount(
                 autoApprove = o.optBoolean("autoApprove", false),
                 // Absent in older accounts.json: ON meant Filtered.
                 autoApproveFull = o.optBoolean("autoApproveFull", false),
-                timeZone = o.optString("timeZone").trim().ifEmpty { null }
+                timeZone = o.optString("timeZone").trim().ifEmpty { null },
+                inviteCode = o.optString("inviteCode").trim().ifEmpty { null }
             )
         }
     }

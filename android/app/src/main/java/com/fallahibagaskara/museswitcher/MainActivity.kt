@@ -1270,6 +1270,13 @@ class MainActivity : Activity() {
             openRow.addView(ui.ghostPillButton("Details", darkText = darkText) {
                 show(Screen.AccountDetail(acc.id))
             }.apply { tag = "deck-details" }, ui.lp(ui.wrap, start = 10))
+            val invitePillText = acc.inviteCode?.takeIf { it.isNotBlank() }?.let {
+                val shortCode = it.substringAfterLast('/').take(12)
+                "🎁 $shortCode"
+            } ?: "🎁 Invite"
+            openRow.addView(ui.ghostPillButton(invitePillText, darkText = darkText) {
+                showInviteCodeDialog(acc, Screen.Dashboard)
+            }.apply { tag = "deck-invite" }, ui.lp(ui.wrap, start = 10))
             inner.addView(openRow)
             val card = ui.colorCard(inner, acc.colorHex) { show(Screen.Account(acc.id)) }
             card.contentDescription = acc.name
@@ -1687,6 +1694,16 @@ class MainActivity : Activity() {
             }
             cellInner.addView(ui.spacer(10))
             cellInner.addView(gridQuotaLines(acc))
+            acc.inviteCode?.takeIf { it.isNotBlank() }?.let { code ->
+                cellInner.addView(ui.spacer(6))
+                cellInner.addView(ui.label(
+                    "🎁 ${code.substringAfterLast('/')}",
+                    11f, ui.accent, semibold = true, translate = false
+                ).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+            }
             val cell = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = ui.rounded(ui.card, 20, ui.line)
@@ -1947,6 +1964,11 @@ class MainActivity : Activity() {
             if (acc.timeZoneEnabled) "Time zone: ${acc.timeZone} (ON)"
             else "Time zone: System default (OFF)"
         ) { showTimeZoneDialog(acc, Screen.AccountDetail(acc.id)) }, ui.lp(ui.match))
+        col.addView(ui.spacer(10))
+        col.addView(ui.button(
+            acc.inviteCode?.takeIf { it.isNotBlank() }?.let { "🎁 Invite code: $it" }
+                ?: "🎁 Invite code: Belum diisi"
+        ) { showInviteCodeDialog(acc, Screen.AccountDetail(acc.id)) }, ui.lp(ui.match))
         col.addView(ui.spacer(10))
         col.addView(ui.button("Manage accounts") {
             manageReturn = Screen.AccountDetail(acc.id)
@@ -3077,6 +3099,11 @@ class MainActivity : Activity() {
                 else "🕒 Time zone: System default (OFF)"
             ) { showTimeZoneDialog(acc, Screen.Manage) }, ui.lp(ui.match))
             inner.addView(ui.spacer(8))
+            inner.addView(ui.button(
+                acc.inviteCode?.takeIf { it.isNotBlank() }?.let { "🎁 Invite code: $it" }
+                    ?: "🎁 Invite code: Belum diisi"
+            ) { showInviteCodeDialog(acc, Screen.Manage) }, ui.lp(ui.match))
+            inner.addView(ui.spacer(8))
             val r2 = ui.row()
             r2.addView(ui.button("Rename") { renameAccount(acc) }, ui.lp(0, weight = 1f, end = 8))
             r2.addView(ui.button("Proxy") {
@@ -3200,6 +3227,41 @@ class MainActivity : Activity() {
             }
             .setNegativeButton(L10n.tr("Cancel"), null)
             .show()
+    }
+
+
+    private fun showInviteCodeDialog(acc: MuseAccount, returnTo: Screen = Screen.Dashboard) {
+        val col = ui.column()
+        col.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(8))
+        val input = ui.input(
+            "Kode atau link Invite Friends (mis. MUSE-XXXX)",
+            acc.inviteCode ?: ""
+        )
+        col.addView(input)
+        col.addView(ui.spacer(8))
+        col.addView(ui.mutedLabel(
+            "Kode otomatis tertangkap saat Anda menekan Copy di ikon hadiah (🎁) Muse, atau bisa ditempel manual di sini agar mudah disalin kapan saja.", 12f))
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("🎁 Invite Friends — ${acc.name}")
+            .setView(ui.scroll(col))
+            .setPositiveButton(L10n.tr("Save")) { _, _ ->
+                acc.inviteCode = input.text.toString().trim().ifEmpty { null }
+                store.saveAccounts()
+                toast(if (acc.inviteCode != null) "Kode invite disimpan untuk ${acc.name}." else "Kode invite dihapus.")
+                show(returnTo)
+            }
+            .setNegativeButton(L10n.tr("Cancel"), null)
+
+        val currentCode = acc.inviteCode?.trim()?.takeIf { it.isNotEmpty() }
+        if (currentCode != null) {
+            builder.setNeutralButton("Copy") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Muse Invite Code", currentCode))
+                toast("Kode invite disalin: $currentCode")
+            }
+        }
+        builder.show()
     }
 
     private fun moveAccount(index: Int, delta: Int) {
